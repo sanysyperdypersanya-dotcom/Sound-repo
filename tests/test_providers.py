@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from sound2mp3.errors import Notice
 from sound2mp3.providers import (
     INVALID_MESSAGE,
     classify,
+    normalize_local_path,
     normalize_url,
     service_notice,
     soundcloud_page_notice,
@@ -89,7 +92,71 @@ def test_service_notice_unknown_kind() -> None:
 
 
 def test_invalid_message_matches_ui_copy() -> None:
-    assert INVALID_MESSAGE == "Це не схоже на посилання. Вставте повну адресу, що починається з https://"
+    assert INVALID_MESSAGE == (
+        "Це не схоже на посилання чи шлях до файлу. Вставте повну адресу (https://…) "
+        "або повний шлях на кшталт C:\\Музика\\трек.flac"
+    )
+    assert "не схоже на посилання" in INVALID_MESSAGE
+
+
+# ------------------------------------------------------------ normalize_local_path
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="шляхи Windows")
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (r"C:\Music\track.wav", r"C:\Music\track.wav"),
+        (r"C:/Music/track.flac", r"C:\Music\track.flac"),
+        (r'"C:\Music\My Track.wav"', r"C:\Music\My Track.wav"),
+        ("  «C:\\Music\\Пісня.ogg»  ", r"C:\Music\Пісня.ogg"),
+        (r"\\server\share\track.mp3", r"\\server\share\track.mp3"),
+        ("//server/share/track.mp3", r"\\server\share\track.mp3"),
+        ("file:///C:/Music/My%20Track.wav", r"C:\Music\My Track.wav"),
+        ("file://localhost/C:/Music/track.wav", r"C:\Music\track.wav"),
+    ],
+)
+def test_normalize_local_path_accepts_windows_paths(raw: str, expected: str) -> None:
+    assert normalize_local_path(raw) == expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-шляхи")
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("/home/user/track.wav", "/home/user/track.wav"),
+        ('"/home/user/My Track.flac"', "/home/user/My Track.flac"),
+        ("file:///home/user/track.ogg", "/home/user/track.ogg"),
+    ],
+)
+def test_normalize_local_path_accepts_posix_paths(raw: str, expected: str) -> None:
+    assert normalize_local_path(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        "просто текст",
+        "track.wav",
+        "./track.wav",
+        r"..\track.wav",
+        r"C:track.wav",
+        r"\Music\track.wav",
+        "https://example.com/track.wav",
+        "ftp://example.com/a.mp3",
+        "javascript:alert(1)",
+        "file://server/share/a.wav",
+        "file:",
+        "data:audio/wav;base64,AAAA",
+        "C:\\Music\\bad\nname.wav",
+    ],
+)
+def test_normalize_local_path_rejects_non_paths(raw: str) -> None:
+    assert normalize_local_path(raw) is None
 
 
 # --------------------------------------------------------- soundcloud_page_notice

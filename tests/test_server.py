@@ -238,6 +238,28 @@ def test_convert_validation_and_notices_via_api(ctx) -> None:
     assert client.json("GET", "/api/status")[1]["job"] == {"state": "idle"}
 
 
+def test_local_file_conversion_through_api(ctx, media) -> None:
+    client = ctx["client"]
+    out_dir: Path = ctx["settings"].output_dir
+
+    status, accepted, _ = client.json("POST", "/api/convert", {"url": f'"{media["pisnya"]}"'}, headers={"Origin": client.origin()})
+    assert status == 200 and accepted == {"accepted": True}
+
+    job = wait_job(client, lambda job: job.get("state") != "working")["job"]
+    assert job["state"] == "done", job
+    assert job["file_name"] == "Пісня.mp3"
+    assert job["quality"] == "MP3 · 320 kbps"
+    saved = out_dir / "Пісня.mp3"
+    assert Path(job["path"]) == saved and saved.is_file()
+
+    # Зрозуміла помилка під полем для відсутнього файлу — без запуску завдання.
+    missing = str(out_dir / "зник.mp3")
+    status, rejected, _ = client.json("POST", "/api/convert", {"url": missing})
+    assert status == 200 and rejected["accepted"] is False and rejected["kind"] == "invalid"
+    assert "не знайдено" in rejected["message"]
+    assert client.json("GET", "/api/status")[1]["job"] == job, "невдала перевірка не змінює стан"
+
+
 def test_direct_conversion_through_api(ctx, fixture_server, monkeypatch) -> None:
     client = ctx["client"]
     out_dir: Path = ctx["settings"].output_dir

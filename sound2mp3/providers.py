@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .errors import Notice
 
 INVALID_MESSAGE = (
-    "Це не схоже на посилання. Вставте повну адресу, що починається з https://"
+    "Це не схоже на посилання чи шлях до файлу. Вставте повну адресу (https://…) "
+    "або повний шлях на кшталт C:\\Музика\\трек.flac"
 )
 
 SPOTIFY_HOSTS = {
@@ -35,8 +38,8 @@ SERVICE_NAMES = {
 
 @dataclass(frozen=True)
 class Link:
-    kind: str  # soundcloud | spotify | youtube_music | youtube | direct
-    url: str
+    kind: str  # soundcloud | spotify | youtube_music | youtube | direct | local
+    url: str  # для local — повний шлях до файлу
     host: str
 
 
@@ -59,6 +62,41 @@ def normalize_url(raw: str) -> str | None:
     if not host or ("." not in host and host != "localhost"):
         return None
     return parsed._replace(fragment="").geturl()
+
+
+_WIN_DRIVE = re.compile(r"^[A-Za-z]:\\")
+
+
+def normalize_local_path(raw: str) -> str | None:
+    """Повертає повний шлях до локального файлу або None, якщо це не шлях.
+
+    Приймає шлях Windows (C:\\…, C:/…, \\\\server\\share\\…), шлях у лапках
+    (як дає «Копіювати як шлях»), file:///C:/… та абсолютні POSIX-шляхи.
+    Відносні назви на кшталт «track.wav» не приймаються: вони неоднозначні з URL.
+    """
+    text = (raw or "").strip().strip("\"'«»<>").strip()
+    if not text or "\n" in text or "\r" in text:
+        return None
+    if text.lower().startswith("file:"):
+        parsed = urlparse(text)
+        if parsed.scheme.lower() != "file" or parsed.netloc not in ("", "localhost"):
+            return None
+        path = unquote(parsed.path)
+        if re.match(r"^/[A-Za-z]:", path):
+            path = path[1:]  # /C:/… → C:/…
+        if not path:
+            return None
+        text = path
+    if "://" in text:
+        return None
+    if os.name == "nt":
+        candidate = text.replace("/", "\\")
+        if _WIN_DRIVE.match(candidate) or candidate.startswith("\\\\"):
+            return candidate
+        return None
+    if text.startswith("/") or text.startswith("~/"):
+        return str(Path(text).expanduser())
+    return None
 
 
 def classify(url: str) -> Link:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -191,6 +192,144 @@ def test_corrupt_mp3_fails_conversion_with_details(settings: Settings, fixture_s
     assert final["details"]
     assert final["retry"] is True
     assert not any(out_dir.iterdir())
+
+
+# ------------------------------------------------------------------ локальні файли
+
+
+def test_local_wav_is_converted_to_mp3_320(settings: Settings, media, out_dir: Path) -> None:
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    response = pipeline.start(str(media["my_track"]))
+    assert response == {"accepted": True}
+
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["title"] == "My Track"
+    assert final["file_name"] == "My Track.mp3"
+    saved = out_dir / "My Track.mp3"
+    assert Path(final["path"]) == saved and saved.is_file()
+    assert final["quality"] == "MP3 · 320 kbps" and final["reencoded"] is True
+    assert final["size_bytes"] == saved.stat().st_size > 1000
+    assert final["folder_display"]
+    info = probe(find_ffmpeg(), saved)
+    assert "Audio: mp3" in info and "320 kb/s" in info
+    assert media["my_track"].is_file(), "оригінал не має зникати"
+    assert [p.name for p in out_dir.iterdir()] == ["My Track.mp3"]
+
+
+def test_local_flac_tags_survive_conversion(settings: Settings, media, out_dir: Path) -> None:
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    assert pipeline.start(str(media["tagged_flac"])) == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["file_name"] == "tagged.mp3"
+    saved = out_dir / "tagged.mp3"
+    info = probe(find_ffmpeg(), saved)
+    assert "Audio: mp3" in info and "320 kb/s" in info
+    assert "title           : Тестова назва" in info
+    assert "artist          : Тестовий виконавець" in info
+    assert "album           : Тестовий альбом" in info
+
+
+def test_local_mp3_is_copied_without_reencoding(settings: Settings, media, out_dir: Path) -> None:
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    assert pipeline.start(str(media["fake_mp3"])) == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["file_name"] == "fake.mp3"
+    assert final["reencoded"] is False
+    assert final["quality"] == "MP3 · без перекодування"
+    assert (out_dir / "fake.mp3").read_bytes() == media["fake_mp3"].read_bytes()
+
+
+def test_local_mp3_in_output_folder_gets_numbered_copy(settings: Settings, media, out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source = out_dir / "Пісня.mp3"
+    original = media["fake_mp3"].read_bytes()
+    source.write_bytes(original)
+
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    assert pipeline.start(str(source)) == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["file_name"] == "Пісня (2).mp3"
+    assert source.read_bytes() == original, "джерело в теці виводу не перезаписується"
+    assert (out_dir / "Пісня (2).mp3").read_bytes() == original
+
+
+def test_local_path_quoted_like_copy_as_path(settings: Settings, media, out_dir: Path) -> None:
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    assert pipeline.start(f'"{media["pisnya"]}"') == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["title"] == "Пісня"
+    assert final["file_name"] == "Пісня.mp3"
+
+
+def test_local_file_url_is_accepted(settings: Settings, media, out_dir: Path) -> None:
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    assert pipeline.start(media["sine"].resolve().as_uri()) == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "done", final
+    assert final["file_name"] == "sine.mp3"
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "fragment"),
+    [
+        ("nope.wav", None, "не знайдено"),
+        ("folder.wav", "DIR", "тека"),
+        ("notes.txt", b"hello", "не аудіофайл"),
+        ("empty.wav", b"", "порожній"),
+    ],
+)
+def test_local_precheck_errors_are_field_errors(
+    settings: Settings, tmp_path: Path, name: str, content, fragment: str
+) -> None:
+    target = tmp_path / name
+    if content == "DIR":
+        target.mkdir()
+    elif content is not None:
+        target.write_bytes(content)
+
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    response = pipeline.start(str(target))
+    assert response["accepted"] is False and response["kind"] == "invalid"
+    assert fragment in response["message"].lower()
+    assert pipeline.status() == {"state": "idle"}
+    assert not settings.output_dir.exists()
+
+
+def test_local_precheck_rejects_too_big_file(settings: Settings, media, monkeypatch) -> None:
+    monkeypatch.setattr("sound2mp3.pipeline.MAX_BYTES", 10)
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    response = pipeline.start(str(media["sine"]))
+    assert response["accepted"] is False and response["kind"] == "invalid"
+    assert "завеликий" in response["message"]
+    assert pipeline.status() == {"state": "idle"}
+
+
+def test_local_file_vanished_before_encoding_is_read_error(
+    settings: Settings, media, out_dir: Path, tmp_path: Path, monkeypatch
+) -> None:
+    # Копія в tmp_path, а не спільний файл фікстур: інші тести ще користуються оригіналом.
+    source = tmp_path / "sine.wav"
+    shutil.copyfile(media["sine"], source)
+    pipeline = Pipeline(settings, FakeSoundCloud())
+    real_precheck = Pipeline._local_precheck
+
+    def precheck_then_remove(path_str: str):
+        result = real_precheck(path_str)
+        Path(path_str).unlink(missing_ok=True)
+        return result
+
+    monkeypatch.setattr(Pipeline, "_local_precheck", staticmethod(precheck_then_remove))
+    assert pipeline.start(str(source)) == {"accepted": True}
+    final = pipeline.wait(timeout=30)
+    assert final["state"] == "error", final
+    assert final["title"] == "Не вдалося прочитати файл"
+    assert "не знайдено" in final["message"]
+    assert not out_dir.exists() or not any(out_dir.iterdir())
 
 
 # ------------------------------------------------------------------ скасування й черга

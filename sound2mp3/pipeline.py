@@ -14,9 +14,10 @@ from typing import Callable
 
 from .config import Settings, display_folder
 from .convert import encode_to_mp3
-from .download import stream_to_file
+from .download import MAX_BYTES, stream_to_file
 from .errors import Cancelled, Notice, UserError
 from .media import (
+    AUDIO_EXTENSIONS,
     clean_name,
     ext_from_content_type,
     filename_from_disposition,
@@ -32,6 +33,7 @@ from .providers import (
     INVALID_MESSAGE,
     Link,
     classify,
+    normalize_local_path,
     normalize_url,
     service_notice,
     soundcloud_page_notice,
@@ -67,12 +69,20 @@ class Pipeline:
             return copy.deepcopy(self._state)
 
     def start(self, raw_url: str) -> dict:
-        """Приймає посилання. Повертає {'accepted': True} або причину відмови."""
-        url = normalize_url(raw_url)
-        if not url:
-            return {"accepted": False, "kind": "invalid", "message": INVALID_MESSAGE}
+        """Приймає посилання або шлях до локального файлу.
 
-        link = classify(url)
+        Повертає {'accepted': True} або причину відмови.
+        """
+        text = (raw_url or "").strip()
+        url = normalize_url(text)
+        if url:
+            link = classify(url)
+        else:
+            local = normalize_local_path(text)
+            if not local:
+                return {"accepted": False, "kind": "invalid", "message": INVALID_MESSAGE}
+            link = Link("local", local, "")
+
         if link.kind in SERVICE_KINDS:
             notice = service_notice(link.kind)
             return {
@@ -83,6 +93,10 @@ class Pipeline:
             precheck = self._soundcloud_precheck(link.url)
             if precheck is not None:
                 return precheck
+        if link.kind == "local":
+            problem = self._local_precheck(link.url)
+            if problem is not None:
+                return problem
 
         with self._lock:
             if self._state.get("state") == "working":
@@ -167,6 +181,32 @@ class Pipeline:
             }
         return None
 
+    @staticmethod
+    def _local_precheck(path_str: str) -> dict | None:
+        """Швидка перевірка локального файлу до запуску завдання (помилка — під полем)."""
+        path = Path(path_str)
+
+        def bad(message: str) -> dict:
+            return {"accepted": False, "kind": "invalid", "message": message}
+
+        try:
+            if not path.exists():
+                return bad("Файл не знайдено. Перевірте шлях до нього.")
+            if path.is_dir():
+                return bad("Це тека, а не аудіофайл. Вкажіть шлях до файлу.")
+            if path.suffix.lower() not in AUDIO_EXTENSIONS:
+                return bad(
+                    "Це не аудіофайл. Підтримуються mp3, wav, flac, m4a, aac, ogg, opus, aiff, wma, webm, mp4."
+                )
+            size = path.stat().st_size
+        except OSError:
+            return bad("Не вдалося відкрити файл. Перевірте шлях і права доступу.")
+        if size <= 0:
+            return bad("Файл порожній.")
+        if size > MAX_BYTES:
+            return bad("Файл завеликий: понад 500 МБ.")
+        return None
+
     def _update(self, **changes) -> None:
         with self._lock:
             if self._state.get("state") == "working":
@@ -241,6 +281,7 @@ class Pipeline:
         metadata: dict[str, str] = {}
         raw_name = ""
         display_title: str | None = None
+        source: Path | None = None
 
         def on_progress(done: int, total: int | None) -> None:
             percent = round(done * 100 / total, 1) if total else None
@@ -267,6 +308,19 @@ class Pipeline:
                 cancel=cancel, accept=accept, on_progress=on_progress,
                 headers=headers, strip_auth_on_redirect=True,
             )
+        elif link.kind == "local":
+            # Уже завантажений файл (наприклад, офіційною кнопкою «Download file» на SoundCloud):
+            # нічого не завантажуємо, лише конвертуємо в MP3.
+            source = Path(link.url)
+            raw_name = source.stem
+            display_title = humanize(raw_name)
+            initial_phase = "saving" if source.suffix.lower() == ".mp3" else "converting"
+            self._update(phase=initial_phase, title=display_title, percent=None)
+            if not source.is_file():
+                raise UserError(
+                    "Файл не знайдено або він недоступний. Перевірте шлях.",
+                    title="Не вдалося прочитати файл",
+                )
         else:
             url_name = filename_from_url(link.url)
             preliminary = clean_name(Path(url_name).stem, fallback="") if url_name else ""
@@ -294,11 +348,16 @@ class Pipeline:
             raise Cancelled()
 
         stem = clean_name(raw_name, fallback="track")
-        content_type = dl.content_type
-        weak_type = not is_audio_content_type(content_type) and content_type not in VIDEO_CONTAINER_TYPES
-        already_mp3 = content_type in ("audio/mpeg", "audio/mp3") or (
-            weak_type and looks_like_mp3(download_path)
-        )
+        if source is not None:
+            already_mp3 = looks_like_mp3(source)
+            media_path = source
+        else:
+            content_type = dl.content_type
+            weak_type = not is_audio_content_type(content_type) and content_type not in VIDEO_CONTAINER_TYPES
+            already_mp3 = content_type in ("audio/mpeg", "audio/mp3") or (
+                weak_type and looks_like_mp3(download_path)
+            )
+            media_path = download_path
 
         out_dir = Path(self.settings.output_dir)
         try:
@@ -316,12 +375,21 @@ class Pipeline:
         try:
             if already_mp3:
                 self._update(phase="saving", percent=None)
-                shutil.copyfile(download_path, partial)
+                try:
+                    shutil.copyfile(media_path, partial)
+                except OSError as exc:
+                    if source is not None:
+                        raise UserError(
+                            "Не вдалося прочитати файл. Можливо, він відкритий іншою програмою або зник.",
+                            title="Не вдалося прочитати файл",
+                            details=str(exc),
+                        ) from None
+                    raise
                 quality = "MP3 · без перекодування"
                 reencoded = False
             else:
                 self._update(phase="converting", percent=None)
-                self._encode(download_path, partial, cancel=cancel, metadata=metadata)
+                self._encode(media_path, partial, cancel=cancel, metadata=metadata)
                 quality = "MP3 · 320 kbps"
                 reencoded = True
             if cancel.is_set():
