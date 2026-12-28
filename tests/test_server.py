@@ -223,6 +223,7 @@ def test_convert_validation_and_notices_via_api(ctx) -> None:
         ({"url": "https://open.spotify.com/track/abc"}, "notice", "Spotify"),
         ({"url": "https://music.youtube.com/watch?v=abc"}, "notice", "YouTube Music"),
         ({"url": "https://soundcloud.com/artist/track"}, "notice", "SoundCloud не підключено"),
+        ({"url": "https://soundcloud.com/discover/sets/charts-top:all-music"}, "notice", "Це не окремий трек"),
         ({"url": "https://example.com/" + "a" * 5000 + ".mp3"}, "invalid", None),
         ({"url": 12345}, "invalid", None),
     ]

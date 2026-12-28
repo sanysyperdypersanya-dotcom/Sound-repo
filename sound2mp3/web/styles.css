@@ -104,6 +104,9 @@ button {
 /* ------------------------------------------------------------------ каркас */
 
 .app {
+  /* Колонка тримається компактно й центрується у високому вікні: картка не
+     розтягується на пів екрана порожнечею. Якщо місця мало, стискається саме
+     картка (вона прокручується), а шапка й підвал лишаються видимими. */
   width: 100%;
   max-width: 520px;
   height: 100vh;
@@ -112,6 +115,7 @@ button {
   padding: 20px 24px 18px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 14px;
 }
 
@@ -139,9 +143,9 @@ button {
 }
 
 .main {
-  /* Картка сама прокручується, якщо вікно зменшили: підвал із текою та SoundCloud
-     завжди лишається видимим. */
-  flex: 1 1 auto;
+  /* Картка не росте вище вмісту; якщо вікно зменшили — прокручується вона сама,
+     а підвал із текою та SoundCloud завжди лишається видимим. */
+  flex: 0 1 auto;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -157,7 +161,7 @@ button {
 }
 
 .view {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -399,7 +403,7 @@ button {
 
 .view > .btn-primary,
 .view-working > .btn-quiet {
-  margin-top: auto;
+  margin-top: 2px;
 }
 
 /* -------------------------------------------------------------- стан «робота» */

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from .errors import Notice
 
@@ -81,3 +81,51 @@ def service_notice(kind: str) -> Notice:
         f"{name} не дає завантажити аудіо. Вставте пряме посилання на аудіофайл "
         "або трек SoundCloud, де автор увімкнув завантаження.",
     )
+
+
+# Службові розділи SoundCloud, які ніколи не є треком.
+_SOUNDCLOUD_RESERVED_ROOTS = {
+    "discover", "search", "stream", "you", "upload", "charts",
+    "messages", "notifications", "settings",
+}
+# Другий сегмент, що означає набір треків: soundcloud.com/<автор>/sets/<назва>.
+_SOUNDCLOUD_COLLECTION_SEGMENTS = {"sets", "albums"}
+
+_TRACK_LIKE = "Воно має вигляд soundcloud.com/виконавець/назва."
+
+
+def soundcloud_page_notice(url: str) -> Notice | None:
+    """Пояснює одразу, якщо посилання SoundCloud веде не на окремий трек.
+
+    Перевірка не потребує ключів і входу: працює ще до звернення до API, тож
+    людина бачить справжню причину («це сторінка Discover»), а не «не підключено».
+    Короткі посилання on.soundcloud.com/<код> ведуть на трек через редірект — їх не чіпаємо.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "on.soundcloud.com":
+        return None
+    segments = [unquote(part) for part in parsed.path.split("/") if part]
+    if not segments:
+        return Notice(
+            "Це не окремий трек",
+            f"Посилання веде на головну сторінку SoundCloud. Відкрийте потрібний трек і скопіюйте посилання з його сторінки. {_TRACK_LIKE}",
+        )
+    root = segments[0].lower()
+    if root in _SOUNDCLOUD_RESERVED_ROOTS:
+        what = "сторінка Discover" if root == "discover" else "сторінка SoundCloud"
+        return Notice(
+            "Це не окремий трек",
+            f"Це {what}, а не окремий трек. Відкрийте потрібний трек і скопіюйте посилання з його сторінки. {_TRACK_LIKE}",
+        )
+    if len(segments) > 1 and segments[1].lower() in _SOUNDCLOUD_COLLECTION_SEGMENTS:
+        return Notice(
+            "Це не окремий трек",
+            "Посилання веде на набір треків (плейлист чи альбом). Вставте посилання на окремий трек SoundCloud.",
+        )
+    if len(segments) == 1:
+        return Notice(
+            "Це не окремий трек",
+            f"Посилання веде на сторінку виконавця. Відкрийте потрібний трек і скопіюйте посилання з його сторінки. {_TRACK_LIKE}",
+        )
+    return None

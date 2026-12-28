@@ -28,7 +28,14 @@ from .media import (
     looks_like_mp3,
     unique_path,
 )
-from .providers import INVALID_MESSAGE, Link, classify, normalize_url, service_notice
+from .providers import (
+    INVALID_MESSAGE,
+    Link,
+    classify,
+    normalize_url,
+    service_notice,
+    soundcloud_page_notice,
+)
 from .soundcloud import SoundCloud, SoundCloudAuthRequired, SoundCloudUnavailable
 
 SERVICE_KINDS = ("spotify", "youtube", "youtube_music")
@@ -73,7 +80,7 @@ class Pipeline:
                 "title": notice.title, "message": notice.message,
             }
         if link.kind == "soundcloud":
-            precheck = self._soundcloud_precheck()
+            precheck = self._soundcloud_precheck(link.url)
             if precheck is not None:
                 return precheck
 
@@ -123,7 +130,14 @@ class Pipeline:
 
     # ------------------------------------------------------------ внутрішнє
 
-    def _soundcloud_precheck(self) -> dict | None:
+    def _soundcloud_precheck(self, url: str) -> dict | None:
+        # Спочатку — чи це взагалі окремий трек (не залежить від ключів і входу).
+        page_problem = soundcloud_page_notice(url)
+        if page_problem is not None:
+            return {
+                "accepted": False, "kind": "notice",
+                "title": page_problem.title, "message": page_problem.message,
+            }
         sc = self.soundcloud
         status = sc.status()
         state = status["state"]
@@ -132,8 +146,8 @@ class Pipeline:
                 "accepted": False, "kind": "notice",
                 "title": "SoundCloud не підключено",
                 "message": (
-                    "SoundCloud не підключено. Додайте ключі застосунку у файл .env "
-                    "(інструкція в README) — або вставте пряме посилання на аудіофайл."
+                    "Додайте ключі застосунку у файл .env (інструкція в README) — "
+                    "або вставте пряме посилання на аудіофайл."
                 ),
             }
         if state == "pending":

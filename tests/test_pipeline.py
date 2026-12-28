@@ -298,9 +298,37 @@ def test_soundcloud_not_configured_returns_notice(tmp_path: Path) -> None:
     response = pipeline.start("https://soundcloud.com/artist/track")
     assert response["accepted"] is False and response["kind"] == "notice"
     assert response["title"] == "SoundCloud не підключено"
-    assert "SoundCloud не підключено" in response["message"]
+    # Заголовок уже каже «не підключено» — у тексті не повторюємо це вдруге.
+    assert response["message"].startswith("Додайте ключі застосунку")
+    assert "не підключено" not in response["message"]
     assert ".env" in response["message"]
     assert "аудіофайл" in response["message"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://soundcloud.com/discover/sets/charts-top:all-music",
+        "https://soundcloud.com/artist/sets/playlist",
+        "https://soundcloud.com/artist",
+        "https://soundcloud.com/you/likes",
+    ],
+)
+def test_soundcloud_non_track_page_is_explained_before_keys_or_login(tmp_path: Path, url: str) -> None:
+    # Без ключів: причина — «це не трек», а не «не підключено».
+    settings = Settings(output_dir=tmp_path / "out", settings_file=tmp_path / "settings.json")
+    pipeline = Pipeline(settings, SoundCloud(settings, token_path=tmp_path / "token.json"))
+    response = pipeline.start(url)
+    assert response["accepted"] is False and response["kind"] == "notice"
+    assert response["title"] == "Це не окремий трек"
+    assert "не підключено" not in response["message"]
+
+    # З ключами, але без входу: причина та сама, а не «потрібно увійти».
+    settings2 = _sc_settings(tmp_path)
+    pipeline2 = Pipeline(settings2, SoundCloud(settings2, token_path=tmp_path / "missing-token.json"))
+    response2 = pipeline2.start(url)
+    assert response2["accepted"] is False and response2["kind"] == "notice"
+    assert response2["title"] == "Це не окремий трек"
 
 
 def test_soundcloud_disconnected_returns_notice(tmp_path: Path) -> None:

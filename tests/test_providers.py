@@ -8,6 +8,7 @@ from sound2mp3.providers import (
     classify,
     normalize_url,
     service_notice,
+    soundcloud_page_notice,
 )
 
 
@@ -89,3 +90,54 @@ def test_service_notice_unknown_kind() -> None:
 
 def test_invalid_message_matches_ui_copy() -> None:
     assert INVALID_MESSAGE == "Це не схоже на посилання. Вставте повну адресу, що починається з https://"
+
+
+# --------------------------------------------------------- soundcloud_page_notice
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://soundcloud.com/artist/track",
+        "https://www.soundcloud.com/artist/track",
+        "https://m.soundcloud.com/artist/track/",
+        "https://soundcloud.com/artist/track?si=abc123&utm_source=clipboard",
+        "https://soundcloud.com/artist/track/s-AbCdEf",  # приватне (секретне) посилання на трек
+        "https://on.soundcloud.com/abc123",  # коротке посилання-редірект
+        "https://on.soundcloud.com/abc123/extra",
+    ],
+)
+def test_soundcloud_page_notice_skips_real_track_links(url: str) -> None:
+    assert soundcloud_page_notice(url) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "fragment"),
+    [
+        ("https://soundcloud.com/discover/sets/charts-top:all-music", "сторінка Discover"),
+        ("https://soundcloud.com/discover/sets/electronic", "сторінка Discover"),
+        ("https://soundcloud.com/discover", "сторінка Discover"),
+        ("https://soundcloud.com/you/tracks", "сторінка SoundCloud"),
+        ("https://soundcloud.com/you/likes", "сторінка SoundCloud"),
+        ("https://soundcloud.com/you/sets", "сторінка SoundCloud"),
+        ("https://soundcloud.com/stream", "сторінка SoundCloud"),
+        ("https://soundcloud.com/search?q=jazz", "сторінка SoundCloud"),
+        ("https://soundcloud.com/upload", "сторінка SoundCloud"),
+        ("https://soundcloud.com/charts/top", "сторінка SoundCloud"),
+        ("https://soundcloud.com/messages", "сторінка SoundCloud"),
+        ("https://soundcloud.com/notifications", "сторінка SoundCloud"),
+        ("https://soundcloud.com/settings", "сторінка SoundCloud"),
+        ("https://soundcloud.com/artist/sets/my-playlist", "набір треків"),
+        ("https://soundcloud.com/artist/albums/my-album", "набір треків"),
+        ("https://soundcloud.com/artist", "сторінку виконавця"),
+        ("https://m.soundcloud.com/artist", "сторінку виконавця"),
+        ("https://soundcloud.com/", "головну сторінку"),
+    ],
+)
+def test_soundcloud_page_notice_explains_non_track_pages(url: str, fragment: str) -> None:
+    notice = soundcloud_page_notice(url)
+    assert isinstance(notice, Notice)
+    assert notice.title == "Це не окремий трек"
+    assert fragment in notice.message
+    assert "soundcloud.com/виконавець/назва" in notice.message or fragment == "набір треків"
+
