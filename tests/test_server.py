@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import offline_opener
 from sound2mp3.config import Settings, display_folder
 from sound2mp3.pipeline import Pipeline
 from sound2mp3.providers import INVALID_MESSAGE
@@ -53,7 +54,7 @@ class Client:
 @pytest.fixture
 def ctx(tmp_path):
     settings = Settings(output_dir=tmp_path / "out", settings_file=tmp_path / "settings.json")
-    soundcloud = SoundCloud(settings, token_path=tmp_path / "token.json")
+    soundcloud = SoundCloud(settings, token_path=tmp_path / "token.json", opener=offline_opener)
     pipeline = Pipeline(settings, soundcloud)
     context = AppContext(settings=settings, pipeline=pipeline, soundcloud=soundcloud)
     server, port = start_server(context)

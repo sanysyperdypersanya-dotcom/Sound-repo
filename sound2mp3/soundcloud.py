@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -19,7 +20,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 from .config import Settings, data_dir
 from .download import USER_AGENT
@@ -28,7 +29,34 @@ from .errors import Notice, UserError
 API_BASE = "https://api.soundcloud.com"
 AUTH_URL = "https://secure.soundcloud.com/authorize"
 TOKEN_URL = "https://secure.soundcloud.com/oauth/token"
+OEMBED_URL = "https://soundcloud.com/oembed"
+SHORT_LINK_HOST = "on.soundcloud.com"
 LOGIN_TIMEOUT_SECONDS = 300
+_MAX_SHORT_LINK_HOPS = 4
+_PAGE_HOSTS = {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}
+
+
+def is_soundcloud_short_link(url: str) -> bool:
+    """Чи це коротке посилання on.soundcloud.com/<код>."""
+    try:
+        return (urlparse(url).hostname or "").lower() == SHORT_LINK_HOST
+    except ValueError:
+        return False
+
+
+def _is_soundcloud_page_host(host: str | None) -> bool:
+    host = (host or "").lower()
+    return host in _PAGE_HOSTS or host.endswith(".soundcloud.com")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Забороняє opener'у самому йти за редіректом: адресу читаємо із Location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SHORT_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 class SoundCloudAuthRequired(Exception):
@@ -77,6 +105,8 @@ class SoundCloud:
         self.settings = settings
         self.token_path = token_path or (data_dir() / "soundcloud_token.json")
         self._open = opener or (lambda request, timeout=30: urllib.request.urlopen(request, timeout=timeout))
+        # Для коротких посилань редірект читаємо вручну (лише заголовок Location, без тіла сторінки).
+        self._short_open = opener or (lambda request, timeout=30: _SHORT_OPENER.open(request, timeout=timeout))
         self._open_browser = browser_open or (lambda url: webbrowser.open(url))
         self._lock = threading.RLock()
         self._login: dict | None = None
@@ -378,6 +408,99 @@ class SoundCloud:
         except Exception:
             # Вихід має працювати навіть без мережі: локальний токен уже видалено.
             pass
+
+    # ------------------------------------------------------- публічні дані без ключів
+
+    def expand_short_link(self, url: str) -> str | None:
+        """Розгортає on.soundcloud.com/<код> у повну адресу SoundCloud.
+
+        Потрібні лише редіректи (заголовок Location), без ключів і без завантаження
+        сторінки. Іде не більше ніж 4 кроки й лише на сайти SoundCloud. Повертає
+        кінцеву адресу або None, якщо це не коротке посилання чи розгорнути не вдалося.
+        """
+        if not is_soundcloud_short_link(url):
+            return None
+        current = url
+        for _ in range(_MAX_SHORT_LINK_HOPS):
+            request = urllib.request.Request(
+                current, headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*"}
+            )
+            try:
+                with self._short_open(request, timeout=6) as response:
+                    try:
+                        response.read(1)
+                    except Exception:
+                        pass
+                return None  # не редірект — адресу не отримали
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+                location = exc.headers.get("Location") if exc.headers is not None else None
+                try:
+                    exc.read()
+                except Exception:
+                    pass
+                exc.close()
+            except Exception:
+                return None
+            if code not in (301, 302, 303, 306, 307, 308) or not location:
+                return None
+            location = urljoin(current, location)
+            parsed = urlparse(location)
+            if parsed.scheme not in ("http", "https") or not _is_soundcloud_page_host(parsed.hostname):
+                return None
+            if (parsed.hostname or "").lower() != SHORT_LINK_HOST:
+                return location
+            current = location
+        return None
+
+    def _oembed_info(self, url: str) -> dict | None:
+        """Назва й виконавець треку через публічний oEmbed SoundCloud (без ключів)."""
+        endpoint = f"{OEMBED_URL}?{urlencode({'format': 'json', 'url': url})}"
+        request = urllib.request.Request(
+            endpoint, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+        )
+        try:
+            with self._open(request, timeout=6) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        title = str(data.get("title") or "").strip()
+        author = str(data.get("author_name") or "").strip()
+        # oEmbed SoundCloud віддає заголовок у форматі «Назва by Виконавець».
+        if author and title.endswith(" by " + author):
+            title = title[: -(len(author) + 4)].strip()
+        title = title[:140]
+        author = author[:80]
+        if not title:
+            title = author or "Трек SoundCloud"
+        return {"title": title, "artist": author}
+
+    def _downloadable_flag(self, url: str) -> bool | None:
+        """Чи ввімкнув автор завантаження: читає публічний прапорець зі сторінки треку.
+
+        True/False — якщо прапорець знайдено, None — якщо сторінку не вдалося прочитати
+        або формат змінився (тоді просто не робимо жодних висновків).
+        """
+        request = urllib.request.Request(
+            url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"}
+        )
+        try:
+            with self._open(request, timeout=6) as response:
+                html = response.read(500_000).decode("utf-8", "replace")
+        except Exception:
+            return None
+        match = re.search(r'"downloadable"\s*:\s*(true|false)', html)
+        return match.group(1) == "true" if match else None
+
+    def public_track_info(self, url: str) -> dict | None:
+        """Публічна інформація про трек без ключів: назва, виконавець, чи дозволене завантаження."""
+        info = self._oembed_info(url)
+        if info is None:
+            return None
+        info["download_allowed"] = self._downloadable_flag(url)
+        return info
 
     # ------------------------------------------------------------------ API
 

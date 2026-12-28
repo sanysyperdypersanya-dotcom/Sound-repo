@@ -8,6 +8,7 @@ from sound2mp3.errors import Notice
 from sound2mp3.providers import (
     INVALID_MESSAGE,
     classify,
+    looks_like_soundcloud_track,
     normalize_local_path,
     normalize_url,
     service_notice,
@@ -207,4 +208,35 @@ def test_soundcloud_page_notice_explains_non_track_pages(url: str, fragment: str
     assert notice.title == "Це не окремий трек"
     assert fragment in notice.message
     assert "soundcloud.com/виконавець/назва" in notice.message or fragment == "набір треків"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://soundcloud.com/artist/track",
+        "https://www.soundcloud.com/artist/track",
+        "https://m.soundcloud.com/artist/track/",
+        "https://soundcloud.com/artist/track?si=abc&utm_source=clipboard",
+        "https://soundcloud.com/artist/track/s-AbCdEf",
+    ],
+)
+def test_looks_like_soundcloud_track_accepts_track_pages(url: str) -> None:
+    assert looks_like_soundcloud_track(url) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://soundcloud.com/artist",
+        "https://soundcloud.com/artist/sets/playlist",
+        "https://soundcloud.com/artist/albums/album",
+        "https://soundcloud.com/discover/sets/charts-top:all-music",
+        "https://soundcloud.com/you/likes",
+        "https://soundcloud.com/",
+        "https://on.soundcloud.com/M2wbpfnfuA90k39BkI",
+        "https://example.com/artist/track",
+    ],
+)
+def test_looks_like_soundcloud_track_rejects_other_links(url: str) -> None:
+    assert looks_like_soundcloud_track(url) is False
 

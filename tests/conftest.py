@@ -279,13 +279,28 @@ def settings(tmp_path) -> Settings:
     )
 
 
+def offline_opener(request, timeout=30):
+    """Опенер для тестів: жодних справжніх запитів у мережу."""
+    raise OSError("offline (tests)")
+
+
 class FakeSoundCloud:
     """Мінімальна заглушка SoundCloud для тестів конвеєра."""
 
-    def __init__(self, track=None, state: str = "connected") -> None:
+    def __init__(
+        self,
+        track=None,
+        state: str = "connected",
+        *,
+        short_target: str | None = None,
+        info: dict | None = None,
+    ) -> None:
         self.track = track
         self.state = state
+        self.short_target = short_target
+        self.info = info
         self.resolved: list[str] = []
+        self.info_requests: list[str] = []
         self.auth_calls = 0
 
     def status(self) -> dict:
@@ -294,6 +309,13 @@ class FakeSoundCloud:
             "configured": self.state in ("connected", "disconnected", "pending"),
             "login_pending": self.state == "pending",
         }
+
+    def expand_short_link(self, url: str) -> str | None:
+        return self.short_target
+
+    def public_track_info(self, url: str) -> dict | None:
+        self.info_requests.append(url)
+        return self.info
 
     def resolve(self, url: str) -> dict:
         self.resolved.append(url)

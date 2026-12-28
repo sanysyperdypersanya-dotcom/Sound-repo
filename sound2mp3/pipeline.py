@@ -33,6 +33,7 @@ from .providers import (
     INVALID_MESSAGE,
     Link,
     classify,
+    looks_like_soundcloud_track,
     normalize_local_path,
     normalize_url,
     service_notice,
@@ -144,25 +145,78 @@ class Pipeline:
 
     # ------------------------------------------------------------ внутрішнє
 
+    @staticmethod
+    def _track_label(info: dict) -> str:
+        title = str(info.get("title") or "").strip()
+        artist = str(info.get("artist") or "").strip()
+        if title and artist:
+            return f"«{title}» — {artist}"
+        return f"«{title or artist}»"
+
+    @staticmethod
+    def _soundcloud_offline_message(info: dict | None) -> str:
+        """Пояснення, коли SoundCloud не підключено (без ключів), але трек упізнано."""
+        if not info:
+            return (
+                "Додайте ключі застосунку у файл .env (інструкція в README) — "
+                "або вставте пряме посилання на аудіофайл чи шлях до файлу на диску."
+            )
+        label = Pipeline._track_label(info)
+        allowed = info.get("download_allowed")
+        if allowed is True:
+            return (
+                f"Це трек {label}. Автор дозволив завантаження: відкрийте трек на soundcloud.com "
+                "(безкоштовний акаунт), натисніть «Download file» і вставте шлях до завантаженого "
+                "файлу сюди. Автоматичне завантаження потребує ключів SoundCloud у .env (див. README)."
+            )
+        if allowed is None:
+            return (
+                f"Це трек {label}. Додайте ключі застосунку у файл .env (інструкція в README) — "
+                "або відкрийте трек на soundcloud.com: якщо автор увімкнув завантаження, там буде "
+                "кнопка «Download file»; завантажений файл вставте сюди шляхом."
+            )
+        return (
+            f"Це трек {label}. Додайте ключі застосунку у файл .env (інструкція в README) — "
+            "або вставте пряме посилання на аудіофайл чи шлях до файлу на диску."
+        )
+
     def _soundcloud_precheck(self, url: str) -> dict | None:
-        # Спочатку — чи це взагалі окремий трек (не залежить від ключів і входу).
-        page_problem = soundcloud_page_notice(url)
+        sc = self.soundcloud
+        # Короткі посилання on.soundcloud.com/<код> ведуть на звичайну сторінку SoundCloud.
+        target = sc.expand_short_link(url) or url
+
+        # Чи це взагалі окремий трек (не залежить від ключів і входу).
+        page_problem = soundcloud_page_notice(target)
         if page_problem is not None:
             return {
                 "accepted": False, "kind": "notice",
                 "title": page_problem.title, "message": page_problem.message,
             }
-        sc = self.soundcloud
-        status = sc.status()
-        state = status["state"]
+
+        state = sc.status()["state"]
+        if state == "connected":
+            return None
+
+        # Без ключів чи входу все одно можна сказати про трек більше: назву, виконавця
+        # й чи автор узагалі дозволив завантаження (публічні дані, без API-ключів).
+        info = None
+        if state in ("not_configured", "disconnected") and looks_like_soundcloud_track(target):
+            info = sc.public_track_info(target)
+
+        if info and info.get("download_allowed") is False:
+            return {
+                "accepted": False, "kind": "notice",
+                "title": "Завантаження вимкнено",
+                "message": (
+                    f"Це трек {self._track_label(info)}. Автор вимкнув завантаження для нього, "
+                    "тож офіційно завантажити трек не можна — ні із сайту SoundCloud, ні через API."
+                ),
+            }
         if state == "not_configured":
             return {
                 "accepted": False, "kind": "notice",
                 "title": "SoundCloud не підключено",
-                "message": (
-                    "Додайте ключі застосунку у файл .env (інструкція в README) — "
-                    "або вставте пряме посилання на аудіофайл."
-                ),
+                "message": self._soundcloud_offline_message(info),
             }
         if state == "pending":
             return {

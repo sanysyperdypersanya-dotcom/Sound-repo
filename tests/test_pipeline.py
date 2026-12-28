@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FakeSoundCloud
+from conftest import FakeSoundCloud, offline_opener
 from sound2mp3.config import Settings
 from sound2mp3.convert import find_ffmpeg
 from sound2mp3.errors import Cancelled, Notice, UserError
@@ -432,7 +432,7 @@ def _sc_settings(tmp_path: Path) -> Settings:
 
 def test_soundcloud_not_configured_returns_notice(tmp_path: Path) -> None:
     settings = Settings(output_dir=tmp_path / "out", settings_file=tmp_path / "settings.json")
-    sc = SoundCloud(settings, token_path=tmp_path / "token.json")
+    sc = SoundCloud(settings, token_path=tmp_path / "token.json", opener=offline_opener)
     pipeline = Pipeline(settings, sc)
     response = pipeline.start("https://soundcloud.com/artist/track")
     assert response["accepted"] is False and response["kind"] == "notice"
@@ -456,7 +456,7 @@ def test_soundcloud_not_configured_returns_notice(tmp_path: Path) -> None:
 def test_soundcloud_non_track_page_is_explained_before_keys_or_login(tmp_path: Path, url: str) -> None:
     # Без ключів: причина — «це не трек», а не «не підключено».
     settings = Settings(output_dir=tmp_path / "out", settings_file=tmp_path / "settings.json")
-    pipeline = Pipeline(settings, SoundCloud(settings, token_path=tmp_path / "token.json"))
+    pipeline = Pipeline(settings, SoundCloud(settings, token_path=tmp_path / "token.json", opener=offline_opener))
     response = pipeline.start(url)
     assert response["accepted"] is False and response["kind"] == "notice"
     assert response["title"] == "Це не окремий трек"
@@ -464,7 +464,7 @@ def test_soundcloud_non_track_page_is_explained_before_keys_or_login(tmp_path: P
 
     # З ключами, але без входу: причина та сама, а не «потрібно увійти».
     settings2 = _sc_settings(tmp_path)
-    pipeline2 = Pipeline(settings2, SoundCloud(settings2, token_path=tmp_path / "missing-token.json"))
+    pipeline2 = Pipeline(settings2, SoundCloud(settings2, token_path=tmp_path / "missing-token.json", opener=offline_opener))
     response2 = pipeline2.start(url)
     assert response2["accepted"] is False and response2["kind"] == "notice"
     assert response2["title"] == "Це не окремий трек"
@@ -472,7 +472,7 @@ def test_soundcloud_non_track_page_is_explained_before_keys_or_login(tmp_path: P
 
 def test_soundcloud_disconnected_returns_notice(tmp_path: Path) -> None:
     settings = _sc_settings(tmp_path)
-    sc = SoundCloud(settings, token_path=tmp_path / "missing-token.json")
+    sc = SoundCloud(settings, token_path=tmp_path / "missing-token.json", opener=offline_opener)
     pipeline = Pipeline(settings, sc)
     response = pipeline.start("https://soundcloud.com/artist/track")
     assert response["accepted"] is False and response["kind"] == "notice"
@@ -485,6 +485,111 @@ def test_soundcloud_login_pending_returns_notice(settings: Settings) -> None:
     response = pipeline.start("https://soundcloud.com/artist/track")
     assert response["accepted"] is False and response["kind"] == "notice"
     assert response["title"] == "Вхід ще не завершено"
+
+
+# ----------------------------------------------- короткі посилання й публічні дані треку
+
+
+def test_short_link_to_track_explains_author_disabled_downloads_without_keys(settings: Settings) -> None:
+    fake = FakeSoundCloud(
+        state="not_configured",
+        short_target="https://soundcloud.com/iayzeofficial/fuck-iayze-the-odyssey-p?si=1",
+        info={"title": "fuck iayze the odyssey p. willback", "artist": "Jace! (@iayze)", "download_allowed": False},
+    )
+    pipeline = Pipeline(settings, fake)
+    response = pipeline.start("https://on.soundcloud.com/M2wbpfnfuA90k39BkI")
+    assert response["accepted"] is False and response["kind"] == "notice"
+    assert response["title"] == "Завантаження вимкнено"
+    assert "«fuck iayze the odyssey p. willback» — Jace! (@iayze)" in response["message"]
+    assert "вимкнув завантаження" in response["message"]
+    assert "не підключено" not in response["message"].lower()
+    # Публічну інформацію питали вже про розгорнуту адресу треку, а не про коротке посилання.
+    assert fake.info_requests == ["https://soundcloud.com/iayzeofficial/fuck-iayze-the-odyssey-p?si=1"]
+    assert fake.resolved == []
+    assert pipeline.status() == {"state": "idle"}
+
+
+def test_short_link_to_track_with_downloads_enabled_points_to_official_button(settings: Settings) -> None:
+    fake = FakeSoundCloud(
+        state="not_configured",
+        short_target="https://soundcloud.com/artist/track",
+        info={"title": "Пісня", "artist": "Виконавець", "download_allowed": True},
+    )
+    pipeline = Pipeline(settings, fake)
+    response = pipeline.start("https://on.soundcloud.com/abc123")
+    assert response["kind"] == "notice" and response["title"] == "SoundCloud не підключено"
+    assert "«Пісня» — Виконавець" in response["message"]
+    assert "Download file" in response["message"]
+    assert "soundcloud.com" in response["message"] and ".env" in response["message"]
+
+
+def test_short_link_with_unknown_download_flag_mentions_both_routes(settings: Settings) -> None:
+    fake = FakeSoundCloud(
+        state="not_configured",
+        short_target="https://soundcloud.com/artist/track",
+        info={"title": "Пісня", "artist": "", "download_allowed": None},
+    )
+    response = Pipeline(settings, fake).start("https://on.soundcloud.com/abc123")
+    assert response["title"] == "SoundCloud не підключено"
+    assert "«Пісня»" in response["message"]
+    assert "Download file" in response["message"] and ".env" in response["message"]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://soundcloud.com/discover/sets/charts-top:all-music",
+        "https://soundcloud.com/artist/sets/playlist",
+        "https://soundcloud.com/artist",
+    ],
+)
+def test_short_link_to_non_track_page_is_explained(settings: Settings, target: str) -> None:
+    fake = FakeSoundCloud(state="not_configured", short_target=target, info={"title": "X", "download_allowed": True})
+    response = Pipeline(settings, fake).start("https://on.soundcloud.com/abc123")
+    assert response["accepted"] is False and response["kind"] == "notice"
+    assert response["title"] == "Це не окремий трек"
+    assert fake.info_requests == [], "для не-треків публічні дані не питаємо"
+
+
+def test_short_link_expansion_failure_falls_back_to_generic_notice(settings: Settings) -> None:
+    fake = FakeSoundCloud(state="not_configured", short_target=None, info=None)
+    response = Pipeline(settings, fake).start("https://on.soundcloud.com/abc123")
+    assert response["kind"] == "notice" and response["title"] == "SoundCloud не підключено"
+    assert response["message"].startswith("Додайте ключі застосунку")
+    assert fake.info_requests == []
+
+
+def test_short_link_with_keys_but_logged_out_still_reports_disabled_downloads(tmp_path: Path) -> None:
+    settings = _sc_settings(tmp_path)
+    fake = FakeSoundCloud(
+        state="disconnected",
+        short_target="https://soundcloud.com/artist/track",
+        info={"title": "Пісня", "artist": "Виконавець", "download_allowed": False},
+    )
+    response = Pipeline(settings, fake).start("https://on.soundcloud.com/abc123")
+    assert response["title"] == "Завантаження вимкнено"
+    assert "«Пісня» — Виконавець" in response["message"]
+
+
+def test_short_link_with_keys_logged_out_and_allowed_downloads_asks_to_log_in(tmp_path: Path) -> None:
+    settings = _sc_settings(tmp_path)
+    fake = FakeSoundCloud(
+        state="disconnected",
+        short_target="https://soundcloud.com/artist/track",
+        info={"title": "Пісня", "artist": "Виконавець", "download_allowed": True},
+    )
+    response = Pipeline(settings, fake).start("https://on.soundcloud.com/abc123")
+    assert response["title"] == "Потрібно увійти в SoundCloud"
+    assert "«Увійти»" in response["message"]
+
+
+def test_public_track_info_is_not_asked_when_connected(settings: Settings) -> None:
+    fake = FakeSoundCloud(state="connected", info={"title": "X", "artist": "", "download_allowed": False})
+    pipeline = Pipeline(settings, fake)
+    assert pipeline.start("https://soundcloud.com/artist/track") == {"accepted": True}
+    pipeline.cancel()
+    pipeline.wait(timeout=10)
+    assert fake.info_requests == []
 
 
 def _track(fixture_server, **overrides) -> dict:

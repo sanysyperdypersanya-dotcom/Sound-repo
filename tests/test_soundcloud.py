@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import email.message
 import hashlib
 import io
 import json
@@ -19,10 +20,13 @@ from sound2mp3.errors import Notice, UserError
 from sound2mp3.soundcloud import (
     API_BASE,
     AUTH_URL,
+    OEMBED_URL,
+    SHORT_LINK_HOST,
     TOKEN_URL,
     SoundCloud,
     SoundCloudAuthRequired,
     SoundCloudUnavailable,
+    is_soundcloud_short_link,
     make_pkce,
 )
 
@@ -636,3 +640,215 @@ def test_oauth_constants_match_official_endpoints() -> None:
     assert API_BASE == "https://api.soundcloud.com"
     assert DEFAULT_REDIRECT_URI == "http://localhost:53117/oauth/callback"
     assert sc_mod.LOGIN_TIMEOUT_SECONDS == 300
+
+
+# ------------------------------- короткі посилання й публічні дані треку без ключів
+
+
+def redirect_error(url: str, location: str, code: int = 302) -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    headers["Location"] = location
+    return urllib.error.HTTPError(url, code, "Found", hdrs=headers, fp=io.BytesIO(b""))
+
+
+def no_keys_settings(tmp_path: Path) -> Settings:
+    return Settings(output_dir=tmp_path / "out", settings_file=None)
+
+
+SHORT = "https://on.soundcloud.com/M2wbpfnfuA90k39BkI"
+TRACK = "https://soundcloud.com/iayzeofficial/fuck-iayze-the-odyssey-p?si=3fbb"
+
+
+def test_is_soundcloud_short_link() -> None:
+    assert SHORT_LINK_HOST == "on.soundcloud.com"
+    assert is_soundcloud_short_link(SHORT) is True
+    assert is_soundcloud_short_link("https://on.soundcloud.com/abc") is True
+    assert is_soundcloud_short_link("https://soundcloud.com/artist/track") is False
+    assert is_soundcloud_short_link("https://not-on.soundcloud.com/abc") is False
+    assert is_soundcloud_short_link("https://on.soundcloud.com.evil.example/abc") is False
+
+
+def test_expand_short_link_reads_location_without_keys_or_body(tmp_path: Path) -> None:
+    http = FakeHTTP(lambda request: redirect_error(request.full_url, TRACK))
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link(SHORT) == TRACK
+    assert len(http.requests) == 1
+    sent = http.requests[0]
+    assert sent.full_url == SHORT
+    assert "authorization" not in {k.lower() for k in sent.headers}
+    assert "api.soundcloud.com" not in sent.full_url and "/oauth" not in sent.full_url
+
+
+def test_expand_short_link_follows_relative_and_chained_redirects(tmp_path: Path) -> None:
+    hops = {
+        SHORT: "/next-hop",
+        "https://on.soundcloud.com/next-hop": TRACK,
+    }
+
+    def responder(request):
+        location = hops.get(request.full_url)
+        if location:
+            return redirect_error(request.full_url, location)
+        raise AssertionError(f"несподіваний запит: {request.full_url}")
+
+    http = FakeHTTP(responder)
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link(SHORT) == TRACK
+    assert [r.full_url for r in http.requests] == [SHORT, "https://on.soundcloud.com/next-hop"]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://evil.example/artist/track",
+        "https://soundcloud.com.evil.example/artist/track",
+        "javascript:alert(1)",
+        "ftp://soundcloud.com/artist/track",
+    ],
+)
+def test_expand_short_link_rejects_foreign_targets(tmp_path: Path, location: str) -> None:
+    http = FakeHTTP(lambda request: redirect_error(request.full_url, location))
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link(SHORT) is None
+
+
+def test_expand_short_link_stops_after_hop_limit(tmp_path: Path) -> None:
+    counter = {"n": 0}
+
+    def responder(request):
+        counter["n"] += 1
+        return redirect_error(request.full_url, f"https://on.soundcloud.com/hop{counter['n']}")
+
+    http = FakeHTTP(responder)
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link(SHORT) is None
+    assert len(http.requests) == sc_mod._MAX_SHORT_LINK_HOPS == 4
+
+
+def test_expand_short_link_handles_non_redirect_and_network_errors(tmp_path: Path) -> None:
+    ok = FakeHTTP(lambda request: FakeResponse(b"<html></html>"))
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=ok)
+    assert sc.expand_short_link(SHORT) is None
+
+    offline = FakeHTTP(lambda request: urllib.error.URLError("offline"))
+    sc2 = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=offline)
+    assert sc2.expand_short_link(SHORT) is None
+
+    forbidden = FakeHTTP(lambda request: http_error(request.full_url, 403, b"no"))
+    sc3 = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=forbidden)
+    assert sc3.expand_short_link(SHORT) is None
+
+
+def test_expand_short_link_ignores_regular_links_without_network(tmp_path: Path) -> None:
+    http = FakeHTTP(lambda request: pytest.fail("мережа не потрібна"))
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link("https://soundcloud.com/artist/track") is None
+    assert sc.expand_short_link("https://example.com/a") is None
+    assert http.requests == []
+
+
+def test_expand_short_link_ignores_non_short_redirect_targets(tmp_path: Path) -> None:
+    # Коротке посилання може вести на m.soundcloud.com/... — це вже кінцева сторінка.
+    target = "https://m.soundcloud.com/artist/track"
+    http = FakeHTTP(lambda request: redirect_error(request.full_url, target))
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    assert sc.expand_short_link(SHORT) == target
+
+
+def test_public_track_info_reads_oembed_and_downloadable_flag(tmp_path: Path) -> None:
+    page = b'<html><script>window.__data={"downloadable":false,"download_count":0}</script></html>'
+
+    def responder(request):
+        if request.full_url.startswith(OEMBED_URL):
+            return {
+                "title": "fuck iayze the odyssey p. willback by Jace! (@iayze)",
+                "author_name": "Jace! (@iayze)",
+                "provider_name": "SoundCloud",
+            }
+        if request.full_url == TRACK:
+            return FakeResponse(page)
+        raise AssertionError(request.full_url)
+
+    http = FakeHTTP(responder)
+    sc = SoundCloud(no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=http)
+    info = sc.public_track_info(TRACK)
+    assert info == {
+        "title": "fuck iayze the odyssey p. willback",
+        "artist": "Jace! (@iayze)",
+        "download_allowed": False,
+    }
+    oembed = http.requests[0]
+    assert oembed.full_url.startswith(OEMBED_URL + "?")
+    query = parse_qs(urlparse(oembed.full_url).query)
+    assert query == {"format": ["json"], "url": [TRACK]}
+    assert all("authorization" not in {k.lower() for k in r.headers} for r in http.requests)
+    assert all("api.soundcloud.com" not in r.full_url for r in http.requests)
+
+
+@pytest.mark.parametrize(
+    ("oembed", "page", "expected"),
+    [
+        (
+            {"title": "Пісня by Виконавець", "author_name": "Виконавець"},
+            b'{"downloadable":true}',
+            {"title": "Пісня", "artist": "Виконавець", "download_allowed": True},
+        ),
+        (
+            {"title": "Просто назва", "author_name": "Хтось"},
+            "<html>без прапорця</html>".encode("utf-8"),
+            {"title": "Просто назва", "artist": "Хтось", "download_allowed": None},
+        ),
+        (
+            {"title": "", "author_name": "Лише виконавець"},
+            b'{"downloadable": false}',
+            {"title": "Лише виконавець", "artist": "Лише виконавець", "download_allowed": False},
+        ),
+        (
+            {"title": "by Хтось", "author_name": "Хтось"},
+            b'{"downloadable":true}',
+            {"title": "by Хтось", "artist": "Хтось", "download_allowed": True},
+        ),
+    ],
+)
+def test_public_track_info_variants(tmp_path: Path, oembed: dict, page: bytes, expected: dict) -> None:
+    def responder(request):
+        if request.full_url.startswith(OEMBED_URL):
+            return oembed
+        return FakeResponse(page)
+
+    sc = SoundCloud(
+        no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=FakeHTTP(responder)
+    )
+    assert sc.public_track_info(TRACK) == expected
+
+
+def test_public_track_info_failures_are_silent(tmp_path: Path) -> None:
+    offline = SoundCloud(
+        no_keys_settings(tmp_path), token_path=tmp_path / "token.json",
+        opener=FakeHTTP(lambda request: urllib.error.URLError("offline")),
+    )
+    assert offline.public_track_info(TRACK) is None
+
+    not_found = SoundCloud(
+        no_keys_settings(tmp_path), token_path=tmp_path / "token.json",
+        opener=FakeHTTP(lambda request: http_error(request.full_url, 404, b"not found")),
+    )
+    assert not_found.public_track_info(TRACK) is None
+
+    # oEmbed віддав дані, а сторінка треку — ні: назва лишається, прапорець невідомий.
+    def page_fails(request):
+        if request.full_url.startswith(OEMBED_URL):
+            return {"title": "Пісня by Виконавець", "author_name": "Виконавець"}
+        return http_error(request.full_url, 500, b"oops")
+
+    partial = SoundCloud(
+        no_keys_settings(tmp_path), token_path=tmp_path / "token.json", opener=FakeHTTP(page_fails)
+    )
+    assert partial.public_track_info(TRACK) == {"title": "Пісня", "artist": "Виконавець", "download_allowed": None}
+
+    # oEmbed віддав не JSON — без назви інформації немає.
+    garbage = SoundCloud(
+        no_keys_settings(tmp_path), token_path=tmp_path / "token.json",
+        opener=FakeHTTP(lambda request: FakeResponse(b"<html>not json</html>")),
+    )
+    assert garbage.public_track_info(TRACK) is None

@@ -132,6 +132,23 @@ _SOUNDCLOUD_COLLECTION_SEGMENTS = {"sets", "albums"}
 _TRACK_LIKE = "Воно має вигляд soundcloud.com/виконавець/назва."
 
 
+def looks_like_soundcloud_track(url: str) -> bool:
+    """Груба перевірка форми: soundcloud.com/<автор>/<трек> — не набір і не службова сторінка."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "on.soundcloud.com" or not (host in SOUNDCLOUD_HOSTS or host.endswith(".soundcloud.com")):
+        return False
+    segments = [unquote(part) for part in parsed.path.split("/") if part]
+    if len(segments) < 2:
+        return False
+    if segments[0].lower() in _SOUNDCLOUD_RESERVED_ROOTS:
+        return False
+    return segments[1].lower() not in _SOUNDCLOUD_COLLECTION_SEGMENTS
+
+
 def soundcloud_page_notice(url: str) -> Notice | None:
     """Пояснює одразу, якщо посилання SoundCloud веде не на окремий трек.
 
