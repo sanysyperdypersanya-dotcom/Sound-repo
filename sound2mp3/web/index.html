@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sound2MP3</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-view="idle">
+<div class="app">
+  <header class="brand">
+    <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <rect width="24" height="24" rx="6" fill="#22C55E"/>
+      <g fill="#0F172A">
+        <rect x="5" y="10" width="2.4" height="4" rx="1.2"/>
+        <rect x="8.8" y="7" width="2.4" height="10" rx="1.2"/>
+        <rect x="12.6" y="5" width="2.4" height="14" rx="1.2"/>
+        <rect x="16.4" y="9" width="2.4" height="6" rx="1.2"/>
+      </g>
+    </svg>
+    <span class="brand-name">Sound2MP3</span>
+  </header>
+
+  <main class="main" id="main">
+    <form class="view view-idle" id="view-idle" novalidate autocomplete="off">
+      <label class="label" for="url">Посилання на трек</label>
+      <div class="field" id="field">
+        <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+        <input class="field-input" id="url" name="url" type="url" inputmode="url"
+               autocomplete="off" autocapitalize="off" spellcheck="false" autofocus
+               maxlength="4096" placeholder="https://soundcloud.com/…" aria-describedby="hint">
+        <button type="button" class="field-action" id="paste-btn">Вставити</button>
+      </div>
+      <p class="field-error" id="url-error" role="alert" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span id="url-error-text"></span>
+      </p>
+      <div class="notice" id="notice" role="status" hidden>
+        <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+        </svg>
+        <div class="notice-body">
+          <p class="notice-title" id="notice-title"></p>
+          <p class="notice-text" id="notice-text"></p>
+        </div>
+      </div>
+      <p class="hint" id="hint">SoundCloud із дозволеним завантаженням або пряме посилання на аудіофайл</p>
+      <button type="submit" class="btn btn-primary" id="submit-btn" disabled>Отримати MP3</button>
+    </form>
+
+    <section class="view view-working" id="view-working" aria-labelledby="work-heading" hidden>
+      <h2 class="work-heading" id="work-heading" tabindex="-1" aria-describedby="work-track work-stage">Отримую MP3</h2>
+      <p class="work-track" id="work-track" hidden></p>
+      <div class="progress" id="progress" role="progressbar" aria-label="Прогрес" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+      <p class="stage" id="work-stage">Перевіряю посилання…</p>
+      <button type="button" class="btn btn-quiet" id="cancel-btn">Скасувати</button>
+    </section>
+
+    <section class="view view-done" id="view-done" aria-labelledby="done-heading" hidden>
+      <div class="status-head">
+        <svg class="status-icon status-icon-ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>
+        </svg>
+        <h2 class="status-title" id="done-heading" tabindex="-1">Готово</h2>
+      </div>
+      <p class="file-name" id="done-name"></p>
+      <p class="meta" id="done-meta"></p>
+      <p class="folder-path" id="done-folder"></p>
+      <button type="button" class="btn btn-primary" id="open-folder-btn">Відкрити теку</button>
+      <button type="button" class="btn btn-quiet" id="again-btn">Ще одне посилання</button>
+    </section>
+
+    <section class="view view-error" id="view-error" aria-labelledby="err-title" hidden>
+      <div class="status-head">
+        <svg class="status-icon status-icon-bad" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <h2 class="status-title" id="err-title" tabindex="-1"></h2>
+      </div>
+      <p class="error-message" id="err-message"></p>
+      <details class="details" id="err-details" hidden>
+        <summary>Деталі</summary>
+        <pre id="err-details-text"></pre>
+      </details>
+      <button type="button" class="btn btn-primary" id="retry-btn">Спробувати ще раз</button>
+      <button type="button" class="btn btn-quiet" id="err-back-btn">Інше посилання</button>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-row">
+      <span class="footer-text">Зберігати в: <span id="folder-display">…</span></span>
+      <button type="button" class="link-btn" id="change-folder-btn">Змінити</button>
+    </div>
+    <div class="footer-row">
+      <span class="footer-text footer-muted" id="sc-status">SoundCloud</span>
+      <button type="button" class="link-btn" id="sc-action-btn" hidden></button>
+    </div>
+    <p class="footer-error" id="sc-error" role="alert" hidden></p>
+  </footer>
+</div>
+<p class="sr-only" id="announcer" role="status" aria-live="polite"></p>
+</body>
+</html>

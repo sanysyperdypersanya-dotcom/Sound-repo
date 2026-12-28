@@ -1,0 +1,2 @@
+imageio-ffmpeg>=0.6,<1
+pywebview>=6,<7
